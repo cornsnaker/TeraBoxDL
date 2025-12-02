@@ -45,10 +45,14 @@ def start_aria2():
                 "--rpc-allow-origin-all=true",
                 "--force-sequential",
                 "--allow-overwrite=true",
-                "--continue=false",
+                "--continue=true",
                 "--daemon=false",
                 "--console-log-level=notice",
-                "--summary-interval=1"
+                "--summary-interval=1",
+                "--file-allocation=none",
+                "--min-split-size=10M",
+                "--max-concurrent-downloads=5",
+                "--disk-cache=64M"
             ],
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT
@@ -65,7 +69,7 @@ def add_download(url: str, output_path: str, headers: dict = None):
         "out": os.path.basename(output_path),
         "split": "16",
         "max-connection-per-server": "16",
-        "min-split-size": "1M",
+        "min-split-size": "10M",
         "enable-http-pipelining": "true",
         "auto-file-renaming": "false",
         "allow-overwrite": "true",
