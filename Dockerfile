@@ -1,27 +1,37 @@
-# Use Python 3.11 as referenced in the repository setup args
-FROM python:3.11-slim-buster
+# Use Python 3.11 (as in the repo's setup guide)
+FROM python:3.11-slim
 
-# Set the working directory inside the container
-WORKDIR /app
-
-# Install system dependencies
-# - git: often needed if requirements.txt contains git links
-# - ffmpeg: standard requirement for Telegram media bots
-# - build-essential: for compiling Python C-extensions (like tgcrypto)
-RUN apt-get update && apt-get install -y \
-    git \
-    ffmpeg \
+# Install system dependencies (optional but useful for some Python wheels)
+RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
     && rm -rf /var/lib/apt/lists/*
 
-# Copy requirements.txt first to leverage Docker cache
+# Create a non-root user
+RUN groupadd -r app && useradd -r -g app app
+
+# Set work directory
+WORKDIR /app
+
+# Copy requirements first (for better Docker layer caching)
 COPY requirements.txt .
 
 # Install Python dependencies
-RUN pip3 install --no-cache-dir -r requirements.txt
+RUN pip install --no-cache-dir -r requirements.txt
 
-# Copy the rest of the application code
+# Copy the rest of the project
 COPY . .
 
-# Command to run the bot
-CMD ["python3", "terabox.py"]
+# Environment variables (leave empty here; override with -e or in docker-compose)
+ENV BOT_TOKEN="" \
+    API_ID="" \
+    API_HASH="" \
+    ADMINS="" \
+    LOG_CHANNEL="" \
+    MONGO_URI="" \
+    PYTHONUNBUFFERED=1
+
+# Switch to non-root user
+USER app
+
+# Start the bot
+CMD ["python", "terabox.py"]
