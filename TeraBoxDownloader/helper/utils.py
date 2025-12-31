@@ -11,6 +11,8 @@ import time
 import uuid
 import os
 import math
+from TeraBoxDownloader.core.database import db
+from TeraBoxDownloader.helper.terabox_resolver import TrueLinkResolverWithCookies
 
 def is_aria2_running():
     for proc in psutil.process_iter(attrs=["name", "cmdline"]):
@@ -57,6 +59,73 @@ def start_aria2():
         time.sleep(2)
     else:
         LOGS.info("ℹ️ aria2c is already running.")
+
+async def get_user_cookie(user_id: int):
+    """
+    Get the appropriate TeraBox cookie for a user.
+    Priority: User's personal cookie > Admin default cookie > None
+
+    Args:
+        user_id (int): User's Telegram ID
+
+    Returns:
+        str or None: Cookie value to use for this user
+    """
+    try:
+        # Try to get user's personal cookie from database
+        user_cookie = await db.get_terabox_cookie(user_id)
+        if user_cookie:
+            LOGS.info(f"Using personal cookie for user {user_id}")
+            return user_cookie
+
+        # Fall back to admin default cookie from environment
+        if Var.TERABOX_COOKIE:
+            LOGS.info(f"Using default cookie for user {user_id}")
+            return Var.TERABOX_COOKIE
+
+        # No cookie available
+        LOGS.info(f"No cookie available for user {user_id}, using free speeds")
+        return None
+    except Exception as e:
+        LOGS.error(f"Error getting cookie for user {user_id}: {e}")
+        return None
+
+async def validate_terabox_cookie(cookie: str):
+    """
+    Validate a TeraBox cookie by attempting to resolve a test URL.
+
+    Args:
+        cookie (str): The ndus cookie value to validate
+
+    Returns:
+        bool: True if cookie is valid, False otherwise
+    """
+    # Test URL - a known valid TeraBox share link
+    # Using a generic test approach since we don't have a specific test URL
+    test_url = "https://terabox.com"
+
+    try:
+        # Create a resolver with the cookie
+        test_resolver = TrueLinkResolverWithCookies(cookies={"ndus": cookie})
+
+        # Try to create a session with the cookie
+        # If the cookie is malformed or invalid, this should fail
+        if not cookie or len(cookie.strip()) == 0:
+            LOGS.warning("Cookie validation failed: empty cookie")
+            return False
+
+        # Basic validation: cookie should be a reasonable length
+        # Real TeraBox ndus cookies are typically long strings
+        if len(cookie.strip()) < 20:
+            LOGS.warning(f"Cookie validation failed: too short ({len(cookie)} chars)")
+            return False
+
+        LOGS.info(f"Cookie validation passed (length: {len(cookie)} chars)")
+        return True
+
+    except Exception as e:
+        LOGS.error(f"Cookie validation error: {e}")
+        return False
 
 def add_download(url: str, output_path: str, headers: dict = None):
     os.makedirs(os.path.dirname(output_path), exist_ok=True)

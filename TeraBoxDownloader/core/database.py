@@ -20,7 +20,8 @@ class MongoDB:
                 ban_duration=0,
                 banned_on=datetime.date.max.isoformat(),
                 ban_reason=''
-            )
+            ),
+            terabox_cookie=None
         )
     
     async def add_user(self, id):
@@ -41,5 +42,26 @@ class MongoDB:
     async def get_all_users(self):
         all_users = self.col.find({})
         return all_users
-      
+
+    async def set_terabox_cookie(self, user_id, cookie):
+        """Set TeraBox premium cookie for a user."""
+        await self.col.update_one(
+            {'id': int(user_id)},
+            {'$set': {'terabox_cookie': cookie}}
+        )
+
+    async def get_terabox_cookie(self, user_id):
+        """Get TeraBox premium cookie for a user."""
+        user = await self.col.find_one({'id': int(user_id)})
+        if user:
+            return user.get('terabox_cookie')
+        return None
+
+    async def remove_terabox_cookie(self, user_id):
+        """Remove TeraBox premium cookie for a user."""
+        await self.col.update_one(
+            {'id': int(user_id)},
+            {'$set': {'terabox_cookie': None}}
+        )
+
 db = MongoDB(Var.MONGO_URI, Var.DB_NAME)
