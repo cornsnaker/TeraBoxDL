@@ -17,7 +17,8 @@ from TeraBoxDownloader.core.add_user_to_db import add_user_to_database
 from TeraBoxDownloader.core.check_user_status import handle_user_status
 from TeraBoxDownloader.core.broadcast import broadcast_messages, temp, get_readable_time
 from TeraBoxDownloader.core.func_utils import is_fsubbed, get_fsubs, editMessage, sendMessage, new_task, is_valid_url, generate_buttons
-from TeraBoxDownloader.helper.utils import wait_for_download, add_download, handle_download_and_send
+from TeraBoxDownloader.helper.utils import wait_for_download, add_download, handle_download_and_send, get_user_cookie, validate_terabox_cookie
+from TeraBoxDownloader.helper.terabox_resolver import TrueLinkResolverWithCookies
 
 @bot.on_message(command('start') & private)
 @new_task
@@ -142,7 +143,7 @@ async def set_cb(client, query: CallbackQuery):
             user_id=query.from_user.id),
             reply_markup=InlineKeyboardMarkup(await generate_buttons()))
         
-@bot.on_message(filters.regex(r"https?://\S+") & ~filters.command(["folder", "start", "log", "status", "broadcast", "pin_broadcast"]))
+@bot.on_message(filters.regex(r"https?://\S+") & ~filters.command(["folder", "start", "log", "status", "broadcast", "pin_broadcast", "setcookie", "removecookie", "cookiestatus"]))
 @new_task
 async def download_handler(_, message: Message):
     url = message.text.strip()
@@ -162,7 +163,22 @@ async def download_handler(_, message: Message):
 
                 await waiting_msg.edit_text("<b><i>Processing...</b></i>")
                 await waiting_msg.delete()
-                result = await resolver.resolve(url)
+
+                # Get user's cookie (personal or default)
+                user_cookie = await get_user_cookie(message.from_user.id)
+
+                # Use resolver with cookies if available
+                if user_cookie:
+                    try:
+                        user_resolver = TrueLinkResolverWithCookies(cookies={"ndus": user_cookie})
+                        result = await user_resolver.resolve(url)
+                    except Exception as cookie_error:
+                        # Cookie failed, fall back to free speeds
+                        LOGS.warning(f"Cookie authentication failed for user {message.from_user.id}, falling back to free speeds: {cookie_error}")
+                        result = await resolver.resolve(url)
+                else:
+                    result = await resolver.resolve(url)
+
                 if hasattr(result, "contents") and isinstance(result.contents, list):
                     await waiting_msg.delete()
                     await message.reply("Use /folder to download folder links")
@@ -236,7 +252,21 @@ async def folder_command_handler(client, message: Message):
     await folder_processing_lock.acquire()
     try:
         await waiting_msg.edit("<b><i>Processing...</b></i>")
-        result = await resolver.resolve(folder_link)
+
+        # Get user's cookie (personal or default)
+        user_cookie = await get_user_cookie(user_id)
+
+        # Use resolver with cookies if available
+        if user_cookie:
+            try:
+                user_resolver = TrueLinkResolverWithCookies(cookies={"ndus": user_cookie})
+                result = await user_resolver.resolve(folder_link)
+            except Exception as cookie_error:
+                # Cookie failed, fall back to free speeds
+                LOGS.warning(f"Cookie authentication failed for user {user_id}, falling back to free speeds: {cookie_error}")
+                result = await resolver.resolve(folder_link)
+        else:
+            result = await resolver.resolve(folder_link)
     except Exception as e:
         folder_processing_lock.release()
         await waiting_msg.delete()
@@ -417,3 +447,158 @@ async def download_selected_files_sequentially(client, message, state, user_id):
             print(f"Failed to delete selection message: {e}")
     task_msg = await client.send_message(user_id, "<b>✅ Task Complete.</b>")
     await task_msg.delete(3)
+
+@bot.on_message(command('setcookie') & filters.private)
+@new_task
+async def setcookie_command(client, message: Message):
+    """
+    Set user's TeraBox premium cookie for faster downloads.
+    Usage: /setcookie <ndus_cookie_value>
+    """
+    try:
+        # Parse command to extract cookie value
+        parts = message.text.split(maxsplit=1)
+        if len(parts) < 2:
+            await message.reply(
+                "<b>Usage:</b> /setcookie <your_ndus_cookie>\n\n"
+                "<b>How to get your cookie:</b>\n"
+                "1. Login to terabox.com with premium account\n"
+                "2. Install Cookie Editor extension\n"
+                "3. Copy the 'ndus' cookie value\n"
+                "4. Send: /setcookie <paste_value_here>"
+            )
+            return
+
+        cookie_value = parts[1].strip()
+
+        # Validate cookie is not empty
+        if not cookie_value:
+            await message.reply("❌ Cookie value cannot be empty. Please provide a valid ndus cookie.")
+            return
+
+        # Delete user's message for security (contains sensitive cookie)
+        try:
+            await message.delete()
+        except Exception as del_error:
+            LOGS.warning(f"Could not delete cookie message: {del_error}")
+
+        # Send processing message
+        processing_msg = await client.send_message(
+            message.chat.id,
+            "🔄 Testing your cookie..."
+        )
+
+        # Validate cookie
+        is_valid = await validate_terabox_cookie(cookie_value)
+        if not is_valid:
+            await processing_msg.edit_text(
+                "❌ Invalid cookie. Please check your ndus cookie value and try again.\n\n"
+                "Make sure you copied the complete 'ndus' cookie value from terabox.com"
+            )
+            return
+
+        # Save to database
+        try:
+            await db.set_terabox_cookie(message.from_user.id, cookie_value)
+            await processing_msg.edit_text(
+                "✅ <b>Premium cookie saved!</b>\n\n"
+                "Your downloads will now use premium speeds.\n"
+                "Use /cookiestatus to check your cookie status."
+            )
+        except Exception as db_error:
+            LOGS.error(f"Database error saving cookie: {db_error}")
+            await processing_msg.edit_text(
+                "❌ Failed to save cookie. Please try again later."
+            )
+
+    except Exception as e:
+        LOGS.error(f"Error in setcookie command: {e}")
+        await message.reply(f"❌ Error: {e}")
+
+@bot.on_message(command('removecookie') & filters.private)
+@new_task
+async def removecookie_command(client, message: Message):
+    """
+    Remove user's TeraBox premium cookie.
+    Usage: /removecookie
+    """
+    try:
+        user_id = message.from_user.id
+
+        # Check if user has a cookie set
+        user_cookie = await db.get_terabox_cookie(user_id)
+        if not user_cookie:
+            await message.reply("You don't have a premium cookie set.")
+            return
+
+        # Remove from database
+        try:
+            await db.remove_terabox_cookie(user_id)
+
+            # Determine fallback message
+            if Var.TERABOX_COOKIE:
+                fallback_msg = "default premium speeds"
+            else:
+                fallback_msg = "free speeds"
+
+            await message.reply(
+                f"✅ <b>Premium cookie removed.</b>\n\n"
+                f"Downloads will now use {fallback_msg}."
+            )
+        except Exception as db_error:
+            LOGS.error(f"Database error removing cookie: {db_error}")
+            await message.reply("❌ Failed to remove cookie. Please try again.")
+
+    except Exception as e:
+        LOGS.error(f"Error in removecookie command: {e}")
+        await message.reply(f"❌ Error: {e}")
+
+@bot.on_message(command('cookiestatus') & filters.private)
+@new_task
+async def cookiestatus_command(client, message: Message):
+    """
+    Check user's TeraBox cookie status.
+    Usage: /cookiestatus
+    """
+    try:
+        user_id = message.from_user.id
+
+        # Query user's cookie
+        user_cookie = await db.get_terabox_cookie(user_id)
+
+        # Check admin default cookie
+        admin_cookie_exists = bool(Var.TERABOX_COOKIE)
+
+        # Build status message
+        status_msg = "<b>🍪 Cookie Status</b>\n\n"
+
+        # User cookie section
+        if user_cookie:
+            last_chars = user_cookie[-10:] if len(user_cookie) >= 10 else user_cookie
+            status_msg += f"<b>Your Cookie:</b> ✅ Set (Last 10 chars: ...{last_chars})\n"
+        else:
+            status_msg += "<b>Your Cookie:</b> ❌ Not set\n"
+
+        # Admin cookie section
+        if admin_cookie_exists:
+            status_msg += "<b>Default Cookie:</b> ✅ Available\n"
+        else:
+            status_msg += "<b>Default Cookie:</b> ❌ Not set\n"
+
+        # Active cookie section
+        status_msg += "\n<b>Active Cookie:</b> "
+        if user_cookie:
+            status_msg += "Your personal cookie"
+        elif admin_cookie_exists:
+            status_msg += "Default bot cookie"
+        else:
+            status_msg += "None (using free speeds)"
+
+        # Add help footer
+        status_msg += "\n\n<i>Use /setcookie to add your premium cookie</i>"
+
+        await message.reply(status_msg)
+
+    except Exception as e:
+        LOGS.error(f"Error in cookiestatus command: {e}")
+        await message.reply("❌ Could not retrieve cookie status.")
